@@ -503,41 +503,45 @@ impl GoParser {
     /// True if the body sends to or receives from a channel (`<-` operator).
     /// Sends and receives on field channels (`x.f <- v`, `<-x.f`,
     /// `range x.f`), including those inside closures and goroutines started
-    /// here: they belong to the function that starts them. A `range` over a
-    /// field is recorded even though it may be a slice or map; it only becomes
-    /// an edge when some function also sends on a field of that name.
+    /// here: they belong to the function that starts them. Each op keeps the
+    /// name at the head of the selector (`x`), whose declared type owns the
+    /// field: the call graph links a sender to a receiver only on the same
+    /// field of the same type.
     fn extract_chan_ops(&self, body: &Node) -> (Vec<ChanOp>, Vec<ChanOp>) {
         let (mut sends, mut recvs) = (Vec::new(), Vec::new());
+        let op = |field: Option<String>, root: Option<String>, line: usize| match (root, field) {
+            (Some(root), Some(field)) => Some(ChanOp { root, field, line }),
+            _ => None,
+        };
         walk(*body, (), |node, _| {
             let line = node.start_position().row + 1;
             match node.kind() {
                 "send_statement" => {
-                    if let Some(f) = node
-                        .child_by_field_name("channel")
-                        .and_then(|c| self.selector_field(&c))
-                    {
-                        sends.push(ChanOp { field: f, line });
+                    if let Some(c) = node.child_by_field_name("channel") {
+                        if let Some(o) = op(self.selector_field(&c), self.selector_root(&c), line) {
+                            sends.push(o);
+                        }
                     }
                 }
                 "unary_expression" => {
-                    let op = node
+                    let op_node = node
                         .child_by_field_name("operator")
                         .or_else(|| node.child(0));
-                    if op.is_some_and(|o| self.get_node_text(&o) == "<-") {
-                        if let Some(f) = node
-                            .child_by_field_name("operand")
-                            .and_then(|c| self.selector_field(&c))
-                        {
-                            recvs.push(ChanOp { field: f, line });
+                    if op_node.is_some_and(|o| self.get_node_text(&o) == "<-") {
+                        if let Some(c) = node.child_by_field_name("operand") {
+                            if let Some(o) =
+                                op(self.selector_field(&c), self.selector_root(&c), line)
+                            {
+                                recvs.push(o);
+                            }
                         }
                     }
                 }
                 "range_clause" => {
-                    if let Some(f) = node
-                        .child_by_field_name("right")
-                        .and_then(|c| self.selector_field(&c))
-                    {
-                        recvs.push(ChanOp { field: f, line });
+                    if let Some(c) = node.child_by_field_name("right") {
+                        if let Some(o) = op(self.selector_field(&c), self.selector_root(&c), line) {
+                            recvs.push(o);
+                        }
                     }
                 }
                 _ => {}
@@ -545,8 +549,8 @@ impl GoParser {
             Some(())
         });
         for v in [&mut sends, &mut recvs] {
-            v.sort_by(|a, b| (&a.field, a.line).cmp(&(&b.field, b.line)));
-            v.dedup_by(|a, b| a.field == b.field);
+            v.sort_by(|a, b| (&a.root, &a.field, a.line).cmp(&(&b.root, &b.field, b.line)));
+            v.dedup_by(|a, b| a.root == b.root && a.field == b.field);
         }
         (sends, recvs)
     }
@@ -678,6 +682,21 @@ impl GoParser {
                 .child_by_field_name("field")
                 .map(|f| self.get_node_text(&f).to_string()),
             "parenthesized_expression" => node.named_child(0).and_then(|c| self.selector_field(&c)),
+            _ => None,
+        }
+    }
+
+    /// The name at the head of a selector (`pq.queue` → `pq`,
+    /// `s.events.field` → `s`), through parens; the name whose declared type
+    /// owns the field.
+    fn selector_root(&self, node: &Node) -> Option<String> {
+        match node.kind() {
+            "selector_expression" => {
+                let operand = node.child_by_field_name("operand")?;
+                self.selector_root(&operand)
+            }
+            "parenthesized_expression" => node.named_child(0).and_then(|c| self.selector_root(&c)),
+            "identifier" => Some(self.get_node_text(node)),
             _ => None,
         }
     }

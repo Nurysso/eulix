@@ -187,20 +187,30 @@ fn slimming_keeps_nothing_else_for_go_and_java() {
         ),
     ]);
     for (file, fd) in &structure {
-        assert!(fd.global_vars.is_empty() && fd.security_notes.is_empty());
+        assert!(fd.security_notes.is_empty());
+        // Go keeps package variables with a declared type (a receiver whose
+        // type is known is never guessed); the other languages keep none.
+        assert!(
+            fd.global_vars.is_empty() || file.ends_with(".go"),
+            "{file}: global vars"
+        );
         for class in &fd.classes {
             for attr in &class.attributes {
                 assert_eq!(attr.value, None, "{file}: field value");
             }
             for f in &class.methods {
                 assert!(f.signature.is_empty(), "{file}: signature");
-                // A Go result types the locals declared from a call to it.
+                // A Go result types the locals declared from a call to it,
+                // and Go parameter types decide interface dispatch.
                 assert!(
                     f.return_type.is_empty() || file.ends_with(".go"),
                     "{file}: return type"
                 );
                 assert!(f.control_flow.branches.is_empty(), "{file}: control flow");
-                assert!(f.params.iter().all(|p| p.type_annotation.is_empty()));
+                assert!(
+                    f.params.iter().all(|p| p.type_annotation.is_empty()) || file.ends_with(".go"),
+                    "{file}: parameter types"
+                );
                 for v in &f.variables {
                     assert!(
                         v.scope.is_empty()
@@ -262,4 +272,79 @@ func local() {\n\tch := make(chan int)\n\tgo func() { ch <- 1 }()\n\t<-ch\n}\n";
     assert!(ids.iter().any(|(_, t)| t.contains("drain")), "{asyncs:?}");
     // The edge points at the send.
     assert!(asyncs.iter().all(|(_, _, line)| *line == 12), "{asyncs:?}");
+}
+
+// PR 2 (issue #173): the three false Go edges on dev, through the slimmed
+// structure the parser really builds the call graph from. Slimming must keep
+// what these passes read: Go parameter types (dispatch signatures) and
+// package variables with a declared type (go_unique).
+#[test]
+fn slimmed_pipeline_rejects_a_dispatch_edge_with_a_wrong_signature() {
+    let structure = slimmed(&[(
+        "c.go",
+        "package demo\n\ntype Writer interface {\n\tPut(key string, n int) bool\n}\n\ntype Cache struct{}\n\nfunc (c *Cache) Put(v []byte) bool { return true }\n\ntype Memo struct{}\n\nfunc (m *Memo) Put(key string, n int) bool { return false }\n\ntype App struct {\n\tw Writer\n}\n\nfunc (a *App) Store() { a.w.Put(\"k\", 2) }\n",
+    )]);
+    let graph = build_call_graph_v2(&structure);
+    let dispatches: Vec<&str> = graph
+        .edges
+        .iter()
+        .filter(|e| e.from == "method_App_Store::c.go" && e.edge_type == "dispatch")
+        .map(|e| e.to.as_str())
+        .collect();
+    assert_eq!(dispatches, ["method_Memo_Put::c.go"]);
+}
+
+#[test]
+fn slimmed_pipeline_rejects_an_inferred_edge_on_a_typed_package_var() {
+    let structure = slimmed(&[(
+        "k.go",
+        "package demo\n\ntype Hooks struct{}\n\nfunc (h *Hooks) RunLLMPreHooks() {}\n\ntype Worker struct{}\n\nfunc (w *Worker) DoWork() {}\n\nvar w Worker\n\nfunc global() { w.RunLLMPreHooks() }\n",
+    )]);
+    let graph = build_call_graph_v2(&structure);
+    assert!(
+        !graph.edges.iter().any(|e| e.edge_type == "inferred"),
+        "inferred edge despite a declared receiver type: {:?}",
+        graph.edges
+    );
+}
+
+#[test]
+fn slimmed_pipeline_rejects_an_async_edge_between_same_named_fields() {
+    let structure = slimmed(&[(
+        "m.go",
+        "package demo\n\ntype A struct{ queue chan int }\ntype B struct{ queue chan string }\n\nfunc (a *A) produce() { a.queue <- 1 }\nfunc (b *B) consume() {\n\tfor x := range b.queue {\n\t\t_ = x\n\t}\n}\n",
+    )]);
+    let graph = build_call_graph_v2(&structure);
+    assert!(
+        !graph.edges.iter().any(|e| e.edge_type == "async"),
+        "async edge across different structs: {:?}",
+        graph.edges
+    );
+}
+
+// The async pass types a selector root from a package variable declared in
+// any file of the package; slimming must keep those variables for Go.
+#[test]
+fn slimmed_pipeline_keeps_an_async_edge_via_a_global_in_another_file() {
+    let structure = slimmed(&[
+        (
+            "pkg/state.go",
+            "package demo\n\ntype Msg struct{}\n\ntype Queue struct {\n\tqueue chan Msg\n}\n\nvar pq *Queue\n",
+        ),
+        ("pkg/send.go", "package demo\n\nfunc produce(m Msg) { pq.queue <- m }\n"),
+        (
+            "pkg/recv.go",
+            "package demo\n\nfunc consume() {\n\tfor m := range pq.queue {\n\t\t_ = m\n\t}\n}\n",
+        ),
+    ]);
+    let graph = build_call_graph_v2(&structure);
+    assert!(
+        graph.edges.iter().any(|e| {
+            e.edge_type == "async"
+                && e.from == "func_produce::pkg/send.go"
+                && e.to == "func_consume::pkg/recv.go"
+        }),
+        "async edge via same-package global in another file lost: {:?}",
+        graph.edges
+    );
 }
