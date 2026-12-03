@@ -22,6 +22,19 @@ import (
 
 var errNotChecksum = errors.New("not a eulix checksum file; run 'eulix analyze'")
 
+// vecLen returns n as an allocation size after proving n can be a real
+// FlatBuffers vector length in buf: each table element costs at least the
+// 4 bytes of its offset in the vector, so an n beyond len(buf)/4 means the
+// buffer is corrupt. Without this guard make would trust a corrupt length
+// and die with a fatal OOM, which the recover in decodeChecksum cannot
+// catch.
+func vecLen(buf []byte, n int) int {
+	if n < 0 || n > len(buf)/4 {
+		panic(fmt.Sprintf("vector length %d does not fit a %d-byte buffer", n, len(buf)))
+	}
+	return n
+}
+
 func decodeChecksum(buf []byte) (c *Checksum, err error) {
 	if len(buf) < 8 || !fb.ChecksumBufferHasIdentifier(buf) {
 		return nil, errNotChecksum
@@ -35,18 +48,19 @@ func decodeChecksum(buf []byte) (c *Checksum, err error) {
 	if v := root.FormatVersion(); v != utils.KBFormatVersion {
 		return nil, fmt.Errorf("checksum: format version %d, want %d: %w", v, utils.KBFormatVersion, errNotChecksum)
 	}
+	n := vecLen(buf, root.FilesLength())
 	c = &Checksum{
 		ProjectPath:     string(root.ProjectPath()),
 		TotalFiles:      int(root.TotalFiles()),
 		Hash:            string(root.Hash()),
-		Files:           make(map[string]FileEntry, root.FilesLength()),
+		Files:           make(map[string]FileEntry, n),
 		AnalysisVersion: string(root.AnalysisVersion()),
 	}
 	if t, err := time.Parse(time.RFC3339Nano, string(root.LastAnalyzed())); err == nil {
 		c.LastAnalyzed = t
 	}
 	var f fb.ChecksumFile
-	for i := 0; i < root.FilesLength(); i++ {
+	for i := 0; i < n; i++ {
 		root.Files(&f, i)
 		c.Files[string(f.Path())] = FileEntry{Hash: string(f.Hash()), Size: f.Size(), ModTime: f.ModTime()}
 	}
