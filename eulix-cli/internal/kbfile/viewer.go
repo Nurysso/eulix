@@ -116,7 +116,7 @@ func trimCallGraph(g *fb.CallGraph, keep func(string) bool) []byte {
 		if hidden[string(s.Key())] {
 			continue
 		}
-		vals := make([]flatbuffers.UOffsetT, s.ValuesLength())
+		vals := make([]flatbuffers.UOffsetT, vecLen(g.Table().Bytes, s.ValuesLength()))
 		for j := range vals {
 			vals[j] = str(s.Values(j))
 		}

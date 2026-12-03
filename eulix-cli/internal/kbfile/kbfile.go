@@ -80,6 +80,19 @@ func optStr(b []byte) *string {
 	return &s
 }
 
+// vecLen returns n as an allocation size after proving n can be a real
+// FlatBuffers vector length in buf: each table or string element costs at
+// least the 4 bytes of its offset in the vector, so an n beyond
+// len(buf)/4 means the buffer is corrupt. Without this guard make would
+// trust a corrupt length and die with a fatal OOM, which the recover in
+// checked/recovered cannot catch.
+func vecLen(buf []byte, n int) int {
+	if n < 0 || n > len(buf)/4 {
+		panic(fmt.Sprintf("vector length %d does not fit a %d-byte buffer", n, len(buf)))
+	}
+	return n
+}
+
 // strings copies a FlatBuffers string vector out of the buffer.
 func copyStrings(n int, at func(int) []byte) []string {
 	out := make([]string, n)
@@ -96,13 +109,13 @@ func ReadEntryPoints(path string) ([]utils.EntryPoint, error) {
 		func(b []byte) uint32 { return fb.GetRootAsEntryPoints(b, 0).FormatVersion() },
 		func(b []byte) {
 			root := fb.GetRootAsEntryPoints(b, 0)
-			out = make([]utils.EntryPoint, root.EntryPointsLength())
+			out = make([]utils.EntryPoint, vecLen(b, root.EntryPointsLength()))
 			var e fb.EntryPoint
 			for i := range out {
 				root.EntryPoints(&e, i)
 				var methods []string // nil when absent, as JSON null decoded before
 				if n := e.MethodsLength(); n > 0 {
-					methods = copyStrings(n, e.Methods)
+					methods = copyStrings(vecLen(b, n), e.Methods)
 				}
 				out[i] = utils.EntryPoint{
 					EntryType: str(e.EntryType()),
@@ -125,7 +138,7 @@ func ReadExternalDeps(path string) ([]utils.ExternalDependency, error) {
 		func(b []byte) uint32 { return fb.GetRootAsExternalDeps(b, 0).FormatVersion() },
 		func(b []byte) {
 			root := fb.GetRootAsExternalDeps(b, 0)
-			out = make([]utils.ExternalDependency, root.ExternalDependenciesLength())
+			out = make([]utils.ExternalDependency, vecLen(b, root.ExternalDependenciesLength()))
 			var d fb.ExternalDependency
 			for i := range out {
 				root.ExternalDependencies(&d, i)
@@ -133,7 +146,7 @@ func ReadExternalDeps(path string) ([]utils.ExternalDependency, error) {
 					Name:        str(d.Name()),
 					Version:     optStr(d.Version()),
 					Source:      str(d.Source()),
-					UsedBy:      copyStrings(d.UsedByLength(), d.UsedBy),
+					UsedBy:      copyStrings(vecLen(b, d.UsedByLength()), d.UsedBy),
 					ImportCount: int(d.ImportCount()),
 				}
 			}
@@ -151,7 +164,7 @@ func metadata(m *fb.Metadata) *utils.Metadata {
 		ProjectName:    str(m.ProjectName()),
 		ProjectHash:    str(m.ProjectHash()),
 		ParsedAt:       str(m.ParsedAt()),
-		Languages:      copyStrings(m.LanguagesLength(), m.Languages),
+		Languages:      copyStrings(vecLen(m.Table().Bytes, m.LanguagesLength()), m.Languages),
 		TotalFiles:     int(m.TotalFiles()),
 		TotalLoc:       int(m.TotalLoc()),
 		TotalFunctions: int(m.TotalFunctions()),
@@ -167,7 +180,7 @@ func ReadMetrics(path string) (*utils.MetricsReport, error) {
 		func(b []byte) uint32 { return fb.GetRootAsMetrics(b, 0).FormatVersion() },
 		func(b []byte) {
 			root := fb.GetRootAsMetrics(b, 0)
-			fns := make([]utils.FunctionMetric, root.TopComplexFunctionsLength())
+			fns := make([]utils.FunctionMetric, vecLen(b, root.TopComplexFunctionsLength()))
 			var f fb.FunctionMetric
 			for i := range fns {
 				root.TopComplexFunctions(&f, i)
@@ -217,8 +230,9 @@ func ReadCallGraph(path string) (*utils.CallGraphRef, error) {
 			root := fb.GetRootAsCallGraph(b, 0)
 			// Ids, files and types repeat across nodes and edges; the file stores
 			// each once, so intern them to keep one Go string per distinct value.
-			s := newInterner(root.NodesLength())
-			nodes := make([]utils.CallGraphNode, root.NodesLength())
+			nNodes := vecLen(b, root.NodesLength())
+			s := newInterner(nNodes)
+			nodes := make([]utils.CallGraphNode, nNodes)
 			var n fb.CallGraphNode
 			for i := range nodes {
 				root.Nodes(&n, i)
@@ -230,7 +244,7 @@ func ReadCallGraph(path string) (*utils.CallGraphRef, error) {
 					IsEntryPoint:      n.IsEntryPoint(),
 				}
 			}
-			edges := make([]utils.CallGraphEdge, root.EdgesLength())
+			edges := make([]utils.CallGraphEdge, vecLen(b, root.EdgesLength()))
 			var e fb.CallGraphEdge
 			for i := range edges {
 				root.Edges(&e, i)
@@ -263,12 +277,13 @@ func newInterner(sizeHint int) func([]byte) string {
 }
 
 // stringListMap converts a vector of StringList entries into a map.
-func stringListMap(n int, at func(*fb.StringList, int) bool, s func([]byte) string) map[string][]string {
+func stringListMap(buf []byte, n int, at func(*fb.StringList, int) bool, s func([]byte) string) map[string][]string {
+	n = vecLen(buf, n)
 	out := make(map[string][]string, n)
 	var e fb.StringList
 	for i := 0; i < n; i++ {
 		at(&e, i)
-		vals := make([]string, e.ValuesLength())
+		vals := make([]string, vecLen(buf, e.ValuesLength()))
 		for j := range vals {
 			vals[j] = s(e.Values(j))
 		}
@@ -284,13 +299,13 @@ func ReadIndex(path string) (*utils.Indices, error) {
 		func(b []byte) uint32 { return fb.GetRootAsIndices(b, 0).FormatVersion() },
 		func(b []byte) {
 			ix := fb.GetRootAsIndices(b, 0)
-			s := newInterner(ix.FunctionsByNameLength())
+			s := newInterner(vecLen(b, ix.FunctionsByNameLength()))
 			out = &utils.Indices{
-				FunctionsByName:  stringListMap(ix.FunctionsByNameLength(), ix.FunctionsByName, s),
-				FunctionsCalling: stringListMap(ix.FunctionsCallingLength(), ix.FunctionsCalling, s),
-				FunctionsByTag:   stringListMap(ix.FunctionsByTagLength(), ix.FunctionsByTag, s),
-				TypesByName:      stringListMap(ix.TypesByNameLength(), ix.TypesByName, s),
-				FilesByCategory:  stringListMap(ix.FilesByCategoryLength(), ix.FilesByCategory, s),
+				FunctionsByName:  stringListMap(b, ix.FunctionsByNameLength(), ix.FunctionsByName, s),
+				FunctionsCalling: stringListMap(b, ix.FunctionsCallingLength(), ix.FunctionsCalling, s),
+				FunctionsByTag:   stringListMap(b, ix.FunctionsByTagLength(), ix.FunctionsByTag, s),
+				TypesByName:      stringListMap(b, ix.TypesByNameLength(), ix.TypesByName, s),
+				FilesByCategory:  stringListMap(b, ix.FilesByCategoryLength(), ix.FilesByCategory, s),
 			}
 		})
 	return out, err

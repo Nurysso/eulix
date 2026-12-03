@@ -92,7 +92,7 @@ func WalkKB(path string, onMeta func(*utils.Metadata), onFile func(string, *util
 			return
 		}
 		meta = metadata(h.Metadata(nil))
-		entries = make([]kbEntry, h.FilesLength())
+		entries = make([]kbEntry, vecLen(head, h.FilesLength()))
 		var e fb.FileEntry
 		for i := range entries {
 			h.Files(&e, i)
@@ -170,12 +170,13 @@ func ReadKB(path string) (*utils.KnowledgeBaseSimplifiedRef, error) {
 }
 
 func fileRecord(r *fb.FileRecord) *utils.FileData {
+	buf := r.Table().Bytes
 	fd := &utils.FileData{
 		Language:  str(r.Language()),
 		Loc:       int(r.Loc()),
-		Functions: make([]utils.KBFunction, r.FunctionsLength()),
-		Classes:   make([]utils.KBClass, r.ClassesLength()),
-		Todos:     make([]utils.Todo, r.TodosLength()),
+		Functions: make([]utils.KBFunction, vecLen(buf, r.FunctionsLength())),
+		Classes:   make([]utils.KBClass, vecLen(buf, r.ClassesLength())),
+		Todos:     make([]utils.Todo, vecLen(buf, r.TodosLength())),
 	}
 	var f fb.Function
 	for i := range fd.Functions {
@@ -188,13 +189,13 @@ func fileRecord(r *fb.FileRecord) *utils.FileData {
 		cls := utils.KBClass{
 			ID:         str(c.Id()),
 			Name:       str(c.Name()),
-			Bases:      copyStrings(c.BasesLength(), c.Bases),
+			Bases:      copyStrings(vecLen(buf, c.BasesLength()), c.Bases),
 			Docstring:  str(c.Docstring()),
 			LineStart:  int(c.LineStart()),
 			LineEnd:    int(c.LineEnd()),
-			Methods:    make([]utils.KBFunction, c.MethodsLength()),
-			Attributes: make([]utils.Attribute, c.AttributesLength()),
-			Decorators: copyStrings(c.DecoratorsLength(), c.Decorators),
+			Methods:    make([]utils.KBFunction, vecLen(buf, c.MethodsLength())),
+			Attributes: make([]utils.Attribute, vecLen(buf, c.AttributesLength())),
+			Decorators: copyStrings(vecLen(buf, c.DecoratorsLength()), c.Decorators),
 		}
 		var m fb.Function
 		for j := range cls.Methods {
@@ -222,7 +223,7 @@ func fileRecord(r *fb.FileRecord) *utils.FileData {
 
 func function(f *fb.Function) utils.KBFunction {
 	out := utils.KBFunction{
-		Params:     make([]utils.Parameter, f.ParamsLength()),
+		Params:     make([]utils.Parameter, vecLen(f.Table().Bytes, f.ParamsLength())),
 		ID:         str(f.Id()),
 		Name:       str(f.Name()),
 		Signature:  str(f.Signature()),

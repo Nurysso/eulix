@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
+
 	"eulix/internal/utils"
 )
 
@@ -104,7 +106,12 @@ func TestZstdRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := decompressZstd(c)
+	dec, err := zstd.NewReader(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	out, err := dec.DecodeAll(c, nil)
 	if err != nil || !bytes.Equal(in, out) {
 		t.Fatalf("round trip failed: err=%v equal=%v", err, bytes.Equal(in, out))
 	}

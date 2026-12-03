@@ -134,7 +134,9 @@ func (d *Detector) Load() (*Checksum, error) {
 	if err != nil {
 		return nil, err
 	}
-	dec, err := zstd.NewReader(nil)
+	// A hand-written .zst could decompress to gigabytes; a real baseline is
+	// never anywhere near maxBaselineBytes.
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(maxBaselineBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +147,9 @@ func (d *Detector) Load() (*Checksum, error) {
 	}
 	return decodeChecksum(data)
 }
+
+// maxBaselineBytes caps decoding checksum.fb.zst at 1 GiB decompressed.
+const maxBaselineBytes = 1 << 30
 
 // Track supported source extensions as well as those present in the baseline.
 func extsFromBaseline(stored *Checksum) map[string]bool {
@@ -567,18 +572,6 @@ func compressZstd(data []byte) ([]byte, error) {
 	}()
 
 	return encoder.EncodeAll(data, make([]byte, 0, len(data))), nil
-}
-
-// decompressZstd reverses compressZstd.
-// nolint: unused
-func decompressZstd(data []byte) ([]byte, error) {
-	decoder, err := zstd.NewReader(nil)
-	if err != nil {
-		return nil, err
-	}
-	defer decoder.Close()
-
-	return decoder.DecodeAll(data, nil)
 }
 
 // compare diffs stored vs current checksums and returns counts plus the
