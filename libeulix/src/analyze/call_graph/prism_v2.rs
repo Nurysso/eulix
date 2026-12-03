@@ -1339,7 +1339,7 @@ pub fn build_with(structure: &BTreeMap<String, FileData>, opts: &CallGraphOption
     // 4b. Inferred async edges (Go channels), see `channels`, and dispatch
     // edges from Go interface methods to their implementers, see `dispatch`.
     let async_edges = channels::edges(&files, &file_dir, &|id| node_map.get(id).copied());
-    let dispatch_edges = dispatch::edges(&r, &call_edges);
+    let dispatch_edges = dispatch::edges(&r, &files, &call_edges);
 
     // 5. Materialise output.
     //

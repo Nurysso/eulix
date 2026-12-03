@@ -71,7 +71,9 @@ pub fn strip_emitted(fd: &mut FileData) {
     let go = fd.language == "go";
     let strip_fn = |f: &mut Function| {
         f.signature = String::new();
-        // A Go result type types the locals declared from a call to it.
+        // A Go result type types the locals declared from a call to it, and
+        // Go parameter types decide interface dispatch (a method with the
+        // same name but a different signature is no implementer).
         if !go {
             f.return_type = String::new();
         }
@@ -94,9 +96,11 @@ pub fn strip_emitted(fd: &mut FileData) {
         } else {
             f.variables = Vec::new();
         }
-        for p in &mut f.params {
-            p.type_annotation = String::new();
-            p.default_value = None;
+        if !go {
+            for p in &mut f.params {
+                p.type_annotation = String::new();
+                p.default_value = None;
+            }
         }
         f.params.shrink_to_fit();
     };
@@ -118,7 +122,12 @@ pub fn strip_emitted(fd: &mut FileData) {
 }
 
 pub fn slim(fd: &mut FileData) {
-    fd.global_vars = Vec::new();
+    // Go keeps package variables with a declared type: the call graph never
+    // guesses a method on a receiver whose type is known (`var sb
+    // strings.Builder`). Nothing else reads global variables.
+    if fd.language != "go" {
+        fd.global_vars = Vec::new();
+    }
     fd.security_notes = Vec::new();
     // Keep imports needed by PHP and receiver-aware PRISM v2 resolution
     // until the call graph is built. The emitted KB view is unchanged.

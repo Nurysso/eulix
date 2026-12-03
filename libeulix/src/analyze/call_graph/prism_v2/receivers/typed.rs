@@ -47,6 +47,10 @@ pub(in super::super) struct Typed<'a> {
     /// Go method names declared by exactly one concrete method in the
     /// project, for calls whose receiver type is unknown (see `go_unique`).
     go_unique: Map<&'a str, u32>,
+    /// Go package directory -> package variables declared with a type
+    /// (`var sb strings.Builder`). Their receiver type is known, so
+    /// `go_unique` never guesses a call on them.
+    go_typed_globals: Map<u32, Map<&'a str, ()>>,
 }
 
 /// A method name distinctive enough that a call by that name, on a receiver
@@ -174,6 +178,17 @@ impl<'a> Typed<'a> {
                             .go_returns
                             .insert(i, (func.return_type.as_str(), f as u32));
                     }
+                }
+                for var in fd
+                    .global_vars
+                    .iter()
+                    .filter(|v| !v.type_annotation.is_empty())
+                {
+                    typed
+                        .go_typed_globals
+                        .entry(file_dir[f])
+                        .or_default()
+                        .insert(var.name.as_str(), ());
                 }
             }
             if !matches!(fd.language.as_str(), "go" | "java") {
@@ -483,6 +498,16 @@ impl Resolver<'_> {
             if v.var_type.is_some() {
                 return None;
             }
+        } else if self
+            .typed
+            .go_typed_globals
+            .get(&self.file_dir[file as usize])
+            .is_some_and(|vars| vars.contains_key(root))
+        {
+            // A package variable with a declared type (`var sb
+            // strings.Builder`): its method is that type's, maybe promoted
+            // from an embedded type outside the project.
+            return None;
         }
         // A local from a package's function (`c := fasthttp.Acquire()`) or
         // from a project call that resolves has a type: when that type has no

@@ -474,10 +474,14 @@ pub struct LocalCall {
 }
 
 /// One send or receive on a channel reached through a field (`x.field`).
-/// Channels in local variables are left out: their names (`ch`, `done`)
-/// say nothing across functions.
+/// `root` is the name at the head of the selector (`x`), whose type owns the
+/// field; the call graph keys channel edges by (package, root's type,
+/// field). Channels in local variables are left out: their names (`ch`,
+/// `done`) say nothing across functions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChanOp {
+    #[serde(default)]
+    pub root: String,
     pub field: String,
     pub line: usize,
 }
